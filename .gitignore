@@ -221,3 +221,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Rotas IA
+cache/
+checkpoints/
+frontend/dist/
+frontend/node_modules/
+*.pkl
+*.pt
+

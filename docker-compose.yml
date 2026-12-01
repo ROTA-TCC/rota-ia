@@ -1,0 +1,48 @@
+services:
+  api:
+    build:
+      context: .
+      args:
+        # true = instala osmnx (imagem maior; necessário para baixar o grafo)
+        INSTALL_GRAPH: "false"
+    environment:
+      ROTAS_ENVIRONMENT: production
+      ROTAS_DEBUG: "false"
+      ROTAS_LOG_JSON: "true"
+      ROTAS_CACHE_DIR: /data/cache
+      ROTAS_GRAPH_CACHE_PATH: /data/cache/graph_sao_paulo.pkl
+      ROTAS_CHECKPOINT_PATH: /data/checkpoints/route_diffusion_sao_paulo.pt
+      ROTAS_GRAPH_DOWNLOAD_ON_MISSING: "false"
+      # Mesmo domínio via edge = sem CORS. Se precisar, use CSV:
+      # ROTAS_CORS_ORIGINS: https://app.exemplo.com
+    volumes:
+      - rotas_data:/data
+    expose:
+      - "8000"
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+
+  edge:
+    image: caddy:2-alpine
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "8080:80"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Monte aqui o build estático do frontend (index.html + assets).
+      - ./frontend/dist:/srv:ro
+    restart: unless-stopped
+
+volumes:
+  rotas_data:

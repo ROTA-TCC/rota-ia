@@ -1,0 +1,16 @@
+# Edge: serve o frontend estático e faz proxy de /api para o FastAPI no mesmo
+# domínio. Isso elimina CORS e esconde o backend da internet pública.
+:80 {
+	encode zstd gzip
+
+	@api path /api/* /health /ready /docs /openapi.json
+	handle @api {
+		reverse_proxy api:8000
+	}
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}
