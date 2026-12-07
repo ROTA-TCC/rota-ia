@@ -9,6 +9,10 @@ networkx>=3.3,<4.0
 # Grafo local (opcional, mas recomendado para A*)
 # osmnx>=2.0,<3.0
 
+# Modelo PyTorch (opcional; necessário para carregar o checkpoint)
+# torch>=2.2
+# torch-geometric>=2.5
+
 # Desenvolvimento
 # pytest>=8.2,<9.0
 # pytest-asyncio>=0.23,<1.0

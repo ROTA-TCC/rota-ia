@@ -22,3 +22,19 @@ async def create_route(
     payload: RouteRequest,
 ) -> RouteResponse:
     return await ctx.routes.plan(payload)
+
+
+@router.post(
+    "/guided",
+    response_model=RouteResponse,
+    summary="Gera rota guiada pelo modelo com fallback",
+    response_description=(
+        "Feature GeoJSON LineString. O modelo propõe waypoints, validados no grafo; "
+        "sem confiança, a rota A*/OSRM é mantida."
+    ),
+)
+async def create_guided_route(
+    ctx: Annotated[AppState, Depends(get_state)],
+    payload: RouteRequest,
+) -> RouteResponse:
+    return await ctx.routes.plan_guided(payload)

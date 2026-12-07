@@ -103,33 +103,38 @@ class GraphManager:
             pickle.dump(graph, handle, protocol=pickle.HIGHEST_PROTOCOL)
         return graph
 
-    def nearest_node(self, lat: float, lon: float) -> int:
+    def nearest_node(self, lat: float, lon: float) -> Any:
         graph = self._graph
         if graph is None:
             raise GraphRoutingError("Grafo local não carregado.")
 
-        try:
-            import osmnx as ox
+        if graph.graph.get("crs"):
+            try:
+                import osmnx as ox
 
-            return int(ox.distance.nearest_nodes(graph, lon, lat))
-        except ImportError:
-            # Fallback linear para grafo pequeno quando osmnx não está instalado.
-            best_node: int | None = None
-            best_distance = float("inf")
-            for node, data in graph.nodes(data=True):
-                node_lat = data.get("y")
-                node_lon = data.get("x")
-                if node_lat is None or node_lon is None:
-                    continue
-                distance = haversine_m(lat, lon, float(node_lat), float(node_lon))
-                if distance < best_distance:
-                    best_distance = distance
-                    best_node = node
-            if best_node is None:
-                raise GraphRoutingError("Grafo sem coordenadas de nós.") from None
-            return int(best_node)
+                return ox.distance.nearest_nodes(graph, lon, lat)
+            except ImportError:
+                pass
+            except Exception:  # noqa: BLE001 - grafo pode não ser compatível com osmnx
+                logger.debug("graph.nearest.osmnx_failed", exc_info=True)
 
-    def node_distance_m(self, node: int, lat: float, lon: float) -> float:
+        # Fallback linear para grafos pequenos ou sem metadados do osmnx.
+        best_node: Any | None = None
+        best_distance = float("inf")
+        for node, data in graph.nodes(data=True):
+            node_lat = data.get("y")
+            node_lon = data.get("x")
+            if node_lat is None or node_lon is None:
+                continue
+            distance = haversine_m(lat, lon, float(node_lat), float(node_lon))
+            if distance < best_distance:
+                best_distance = distance
+                best_node = node
+        if best_node is None:
+            raise GraphRoutingError("Grafo sem coordenadas de nós.") from None
+        return best_node
+
+    def node_distance_m(self, node: Any, lat: float, lon: float) -> float:
         graph = self._graph
         if graph is None:
             raise GraphRoutingError("Grafo local não carregado.")

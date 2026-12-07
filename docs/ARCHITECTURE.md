@@ -72,8 +72,13 @@ Nenhum endpoint instancia cliente HTTP, abre arquivo ou baixa grafo.
 4. Cada host tem circuit breaker, timeout e retry com backoff exponencial + jitter.
 5. Elementos (`node`/`way`/`relation`, via `nwr`) são normalizados: classificação por tag,
    coordenada (`lat/lon` ou `center`), distância haversine e deduplicação por `tipo/id`.
-6. Se todos os hosts falharem, o fallback estático entra **e** `meta.source = "fallback"`.
-7. Resposta é uma `FeatureCollection` GeoJSON ordenada por distância.
+6. Se todos os hosts falharem, o fallback estático entra **e** `meta.source = "fallback"`,
+   com aviso em `meta.warnings`. Resposta 200 do Overpass com `remark` é tratada como falha
+   (não como “nenhum POI”) e não é cacheada.
+7. Resposta é uma `FeatureCollection` GeoJSON ordenada por distância, paginada por
+   `limit`/`offset`, com `meta.cached`/`meta.cache_ttl_s` e headers `x-cache`/`cache-control`.
+8. `POST /api/v1/pois/along-route` segue o mesmo pipeline, mas consulta o corredor da
+   `LineString` em blocos e ordena por deslocamento na rota.
 
 ### Rotas
 
@@ -94,6 +99,7 @@ Nenhum endpoint instancia cliente HTTP, abre arquivo ou baixa grafo.
 | Grafo | cache em disco validado; ausência/corrupção não derruba o app |
 | Rotas | A* → OSRM → erro 502 com detalhe |
 | Modelo | checkpoint inválido/ausente vira estado degradado |
+| Rate limit | janela fixa por cliente em memória; headers e `retry-after` no 429 |
 | Processo | health/readiness, logs correlacionados, shutdown fecha o cliente HTTP |
 
 O cache é em memória e por processo. Com múltiplas réplicas, cada uma tem seu cache; se isso
@@ -120,8 +126,10 @@ motivo real.
 Um BFF separado faz sentido quando existem múltiplos clientes, autenticação com sessão
 server-side ou necessidade de agregação de várias APIs. Para um único frontend, o **edge**
 (Caddy/Cloudflare) já resolve same-origin, TLS, compressão e limites de taxa, e o frontend
-consome `/api/v1` diretamente. Se o frontend for Next.js/Remix, os route handlers do próprio
-framework podem atuar como BFF fino — sem duplicar regra de negócio. Ver `FRONTEND.md`.
+consome `/api/v1` diretamente. A API mantém um piso de rate limit por cliente para quando é
+exposta por túnel público, mas o limite global continua sendo responsabilidade do edge. Se o
+frontend for Next.js/Remix, os route handlers do próprio framework podem atuar como BFF fino
+— sem duplicar regra de negócio. Ver `FRONTEND.md`.
 
 ### GeoJSON em vez de arrays de pares
 
@@ -144,4 +152,5 @@ segredo. Em produção, docs/OpenAPI ficam desabilitados.
 2. **Cache compartilhado** (Redis) se o hit rate de POIs justificar.
 3. **OSRM próprio** com perfil de bicicleta e dados atualizados.
 4. **Modelo como serviço separado** apenas se precisar de GPU dedicada ou fila.
-5. **Rate limit e WAF** no edge, não no código de domínio.
+5. **Rate limit e WAF** no edge para o limite global; a API mantém apenas um piso por
+   cliente (em memória) para exposição direta/túnel.

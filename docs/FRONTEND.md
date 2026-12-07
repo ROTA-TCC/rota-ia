@@ -20,7 +20,7 @@ Este documento define a fronteira entre o frontend e a API. A regra central:
 | Classificar POI e aplicar regra de categoria | ❌ | ✅ |
 | Formatar GeoJSON para camadas do mapa | ✅ | ❌ (entrega GeoJSON puro) |
 | Acessibilidade, i18n, responsividade | ✅ | ❌ |
-| Rate limit, WAF, TLS | ❌ | ✅ (no edge) |
+| Rate limit, WAF, TLS | ❌ | ✅ (edge para o global; piso por cliente na API) |
 
 O frontend **pode** fazer validação otimista (ex.: latitude entre -90 e 90) para UX, mas a API
 sempre revalida. O frontend **não** deve reproduzir regra de negócio: se a categoria mudar, a
@@ -41,8 +41,10 @@ mudança é no backend e o contrato é versionado.
 - **Contrato versionado.** Use `/api/v1`; não hardcode caminhos sem versão.
 - **GeoJSON é `[lon, lat]`.** Erro clássico: passar `[lat, lon]` para `map.addSource` e ver a
   rota no oceano. Sempre leia `geometry.coordinates` como `[longitude, latitude]`.
-- **Proveniência é parte do contrato.** `meta.source === "fallback"` e
+- **Proveniência é parte do contrato.** `meta.source === "fallback"`, `meta.warnings` e
   `properties.warnings` devem ser exibidos; o frontend não deve esconder degradação.
+- **Paginação e cache são explícitos.** Use `limit`/`offset`, leia `meta.total`/`meta.count`
+  e respeite `x-cache`/`cache-control`; não invente um TTL no cliente.
 
 ## BFF: quando usar
 
@@ -130,6 +132,29 @@ export function searchPois(
     `/pois?${query.toString()}`,
     { signal },
   );
+}
+
+export function searchPoisAlongRoute(
+  params: {
+    route: GeoJSON.LineString;
+    radiusM?: number;
+    categories?: PoiCategory[];
+    limit?: number;
+    offset?: number;
+  },
+  signal?: AbortSignal,
+) {
+  return request<GeoJSON.FeatureCollection<GeoJSON.Point>>("/pois/along-route", {
+    method: "POST",
+    body: JSON.stringify({
+      route: params.route,
+      radius_m: params.radiusM,
+      categories: params.categories,
+      limit: params.limit,
+      offset: params.offset,
+    }),
+    signal,
+  });
 }
 
 export function createRoute(
@@ -222,6 +247,7 @@ A URL deve ser a fonte da verdade para um estado compartilhável:
 - **Vazio:** “Nenhum POI nessa área” com sugestão de aumentar o raio; não é erro.
 - **Fallback:** `meta.source === "fallback"` → aviso “dados de demonstração” com timestamp.
 - **Erro 400/422:** mostre `error.message` (já é acionável) perto do campo.
+- **Erro 429:** respeite `retry-after`; diminua a frequência em vez de tentar em loop.
 - **Erro 502/503:** “Serviço temporariamente indisponível”; ofereça “tentar novamente”.
 - **Erro de rede:** diferencie offline de timeout.
 - **Retry:** automático apenas para `GET` idempotente com backoff curto; para `POST /routes`,
@@ -230,7 +256,8 @@ A URL deve ser a fonte da verdade para um estado compartilhável:
 ## Performance
 
 - Debounce de mapa e cancelamento de requisições em voo.
-- Cache HTTP no edge para `GET /pois` com `Cache-Control` curto (ex.: 60 s) e `Vary` por query.
+- A API já devolve `x-cache`/`cache-control` por consulta; o edge pode reaproveitar o
+  `max-age` em vez de definir um TTL próprio (e deve variar a chave pela query string).
 - Não renderize milhares de marcadores DOM; use camada GeoJSON/cluster no mapa.
 - Simplifique a linha apenas se necessário (o backend já entrega a geometria do provedor).
 - Pré-carregue o grafo da rota? Não — o backend resolve; o frontend só desenha.

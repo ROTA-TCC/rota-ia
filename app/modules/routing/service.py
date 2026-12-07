@@ -26,16 +26,24 @@ from app.shared.schemas import LineStringGeometry
 logger = get_logger(__name__)
 
 
+def _model_unavailable_reason(model: Any | None) -> str:
+    if model is None or not model.loaded:
+        return "Modelo indisponível; rota A* mantida."
+    return "Modelo sem confiança suficiente; rota A* mantida."
+
+
 class RouteService:
     def __init__(
         self,
         settings: Settings,
         graph_manager: GraphManager,
         osrm: OSRMClient,
+        model: Any | None = None,
     ) -> None:
         self._settings = settings
         self._graph = graph_manager
         self._osrm = osrm
+        self._model = model
 
     async def plan(self, request: RouteRequest) -> RouteResponse:
         warnings: list[str] = []
@@ -86,22 +94,10 @@ class RouteService:
             return self._straight_line(request, [])
 
         try:
-            path = nx.astar_path(
-                graph,
-                origin,
-                destination,
-                heuristic=self._heuristic(graph),
-                weight="length",
-            )
+            path, coordinates, distance_m = self._astar_route(graph, origin, destination)
         except (nx.NetworkXNoPath, nx.NodeNotFound) as exc:
             raise GraphRoutingError("Sem caminho no grafo local.") from exc
 
-        coordinates = [
-            (float(graph.nodes[node]["x"]), float(graph.nodes[node]["y"])) for node in path
-        ]
-        distance_m = sum(
-            self._edge_length(graph, u, v) for u, v in zip(path[:-1], path[1:], strict=False)
-        )
         duration_s = distance_m / self._speed(request.profile)
 
         logger.info(
@@ -131,6 +127,180 @@ class RouteService:
                 return 0.0  # admissível: degrada para Dijkstra
 
         return heuristic
+
+    def _astar_route(
+        self, graph: Any, origin: Any, destination: Any
+    ) -> tuple[list[Any], list[tuple[float, float]], float]:
+        path = nx.astar_path(
+            graph,
+            origin,
+            destination,
+            heuristic=self._heuristic(graph),
+            weight="length",
+        )
+        coordinates = [
+            (float(graph.nodes[node]["x"]), float(graph.nodes[node]["y"])) for node in path
+        ]
+        distance_m = sum(
+            self._edge_length(graph, u, v) for u, v in zip(path[:-1], path[1:], strict=False)
+        )
+        return path, coordinates, distance_m
+
+    async def plan_guided(self, request: RouteRequest) -> RouteResponse:
+        """Usa o modelo como propositor de waypoint, com gate de confiança e fallback.
+
+        O modelo nunca define a geometria final: waypoints sugeridos são validados
+        no grafo e a rota é reconstruída pelo A*, garantindo LineString sobre as
+        arestas reais.
+        """
+        graph = self._graph.graph
+        if graph is None:
+            response = await self.plan(request)
+            response.properties.warnings.append("Grafo local indisponível; rota base mantida.")
+            return response
+
+        try:
+            origin = self._graph.nearest_node(request.start.lat, request.start.lon)
+            destination = self._graph.nearest_node(request.end.lat, request.end.lon)
+            max_snap = max(
+                self._graph.node_distance_m(origin, request.start.lat, request.start.lon),
+                self._graph.node_distance_m(destination, request.end.lat, request.end.lon),
+            )
+            if max_snap > self._settings.routing_max_snap_m:
+                raise GraphRoutingError(
+                    f"Pontos fora da cobertura do grafo local (snap de {max_snap:.0f} m)."
+                )
+            if origin == destination:
+                return self._straight_line(request, [])
+            baseline_path, baseline_coords, baseline_distance = await asyncio.to_thread(
+                self._astar_route, graph, origin, destination
+            )
+        except Exception as exc:  # noqa: BLE001 - fallback deliberado
+            response = await self.plan(request)
+            response.properties.warnings.append(
+                f"Rota guiada indisponível ({exc}); rota base mantida."
+            )
+            return response
+
+        suggestions = await self._model_waypoints(graph, baseline_path, destination)
+        if not suggestions:
+            return self._build_response(
+                request=request,
+                coordinates=baseline_coords,
+                distance_m=baseline_distance,
+                duration_s=baseline_distance / self._speed(request.profile),
+                source=RouteSource.ASTAR,
+                warnings=[_model_unavailable_reason(self._model)],
+            )
+
+        best: tuple[float, Any, list[tuple[float, float]], float] | None = None
+        for node, score in suggestions:
+            try:
+                _, coords_a, distance_a = await asyncio.to_thread(
+                    self._astar_route, graph, origin, node
+                )
+                _, coords_b, distance_b = await asyncio.to_thread(
+                    self._astar_route, graph, node, destination
+                )
+            except (nx.NetworkXNoPath, nx.NodeNotFound):
+                continue
+            total = distance_a + distance_b
+            if total > baseline_distance * self._settings.model_max_detour_ratio:
+                continue
+            if best is None or score > best[0]:
+                best = (score, node, coords_a + coords_b[1:], total)
+
+        if best is None:
+            return self._build_response(
+                request=request,
+                coordinates=baseline_coords,
+                distance_m=baseline_distance,
+                duration_s=baseline_distance / self._speed(request.profile),
+                source=RouteSource.ASTAR,
+                warnings=[
+                    "Sugestões do modelo descartadas (fora do grafo ou acima do desvio "
+                    "máximo); rota A* mantida."
+                ],
+            )
+
+        score, node, coordinates, distance_m = best
+        logger.info(
+            "routing.model_guided",
+            extra={
+                "waypoint": node,
+                "score": score,
+                "distance_m": round(distance_m, 1),
+                "baseline_m": round(baseline_distance, 1),
+            },
+        )
+        return self._build_response(
+            request=request,
+            coordinates=coordinates,
+            distance_m=distance_m,
+            duration_s=distance_m / self._speed(request.profile),
+            source=RouteSource.MODEL_GUIDED,
+            warnings=[f"Rota guiada pelo modelo via nó {node} (score {score:.2e})."],
+        )
+
+    async def _model_waypoints(
+        self, graph: Any, baseline_path: list[Any], destination: Any
+    ) -> list[tuple[Any, float]]:
+        model = self._model
+        if model is None or not model.loaded or not model.predictor_registered:
+            return []
+
+        node_to_idx = model.node_to_idx
+        # O destino não entra na sequência: queremos prever o próximo nó a partir do caminho.
+        path_for_sequence = baseline_path[:-1] if len(baseline_path) > 1 else baseline_path
+        sequence = [
+            node
+            for node in path_for_sequence[: self._settings.model_sequence_len]
+            if node in node_to_idx
+        ]
+        if len(sequence) < 2:
+            return []
+
+        # torch/PyG só são importados quando o predictor está de fato registrado.
+        from app.modules.model.graph_inputs import build_edge_index, build_node_features
+
+        try:
+            x = await asyncio.to_thread(build_node_features, graph, node_to_idx)
+            edge_index = await asyncio.to_thread(build_edge_index, graph, node_to_idx)
+            result = await model.predict(
+                {
+                    "x": x,
+                    "edge_index": edge_index,
+                    "seq_indices": sequence,
+                    "top_k": self._settings.model_waypoint_candidates,
+                    "seed": self._settings.model_seed,
+                }
+            )
+        except Exception:  # noqa: BLE001 - modelo é opcional no roteamento
+            logger.exception("routing.model.failed")
+            return []
+
+        scores = (result.get("top_scores") or [[]])[0]
+        indices = (result.get("top_indices") or [[]])[0]
+        if not scores or scores[0] < self._settings.model_min_confidence:
+            return []
+
+        idx_to_node = {index: node for node, index in node_to_idx.items()}
+        last_to_destination = self._node_distance_to(graph, sequence[-1], destination)
+        waypoints: list[tuple[Any, float]] = []
+        for index, score in zip(indices, scores, strict=False):
+            node = idx_to_node.get(int(index))
+            if node is None or node not in graph or node in baseline_path:
+                continue
+            if self._node_distance_to(graph, node, destination) >= last_to_destination:
+                continue
+            waypoints.append((node, float(score)))
+        return waypoints
+
+    @staticmethod
+    def _node_distance_to(graph: Any, node: Any, target: Any) -> float:
+        a = graph.nodes[node]
+        b = graph.nodes[target]
+        return haversine_m(float(a["y"]), float(a["x"]), float(b["y"]), float(b["x"]))
 
     def _edge_length(self, graph: Any, u: Any, v: Any) -> float:
         data = graph.get_edge_data(u, v)

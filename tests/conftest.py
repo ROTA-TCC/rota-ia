@@ -10,6 +10,7 @@ from app.main import create_app
 @pytest.fixture
 def settings(tmp_path) -> Settings:
     return Settings(
+        _env_file=None,
         environment="test",
         debug=True,
         log_json=False,
@@ -19,6 +20,8 @@ def settings(tmp_path) -> Settings:
         graph_download_on_missing=False,
         overpass_hosts=[],
         poi_fallback_enabled=True,
+        poi_image_enrichment_enabled=False,
+        rate_limit_enabled=False,
         osrm_base_url="http://osrm.invalid",
         routing_timeout_s=1.0,
         cors_origins=[],

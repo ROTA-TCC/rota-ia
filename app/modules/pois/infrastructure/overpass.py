@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
@@ -16,6 +17,13 @@ from app.shared.resilience import CircuitBreaker, sleep_backoff
 logger = get_logger(__name__)
 
 RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
+
+
+@dataclass(frozen=True)
+class OverpassElements:
+    elements: list[dict[str, Any]]
+    cached: bool
+    cache_ttl_s: float | None = None
 
 
 def _hostname(url: str) -> str:
@@ -51,10 +59,18 @@ class OverpassClient:
         }
 
     async def elements(self, query: str) -> list[dict[str, Any]]:
+        return (await self.elements_with_meta(query)).elements
+
+    async def elements_with_meta(self, query: str) -> OverpassElements:
         async def _load() -> list[dict[str, Any]]:
             return await self._fetch(query)
 
-        return await self._cache.get_or_set(query, _load)
+        result = await self._cache.get_or_set_result(query, _load)
+        return OverpassElements(
+            elements=result.value,
+            cached=result.cached,
+            cache_ttl_s=result.ttl_remaining_s,
+        )
 
     async def _fetch(self, query: str) -> list[dict[str, Any]]:
         if not self._settings.overpass_hosts:
@@ -105,6 +121,20 @@ class OverpassClient:
                     if not isinstance(elements, list):
                         await breaker.record_failure()
                         errors.append({"host": _hostname(host), "error": "invalid_payload"})
+                        break
+
+                    remark = payload.get("remark")
+                    if remark:
+                        # Overpass devolve 200 com ``remark`` em timeout/saturação. Tratar como
+                        # sucesso viraria falha da fonte em "nenhum POI" (e envenenaria o cache).
+                        await breaker.record_failure()
+                        errors.append(
+                            {"host": _hostname(host), "error": f"overpass_remark: {remark}"[:200]}
+                        )
+                        logger.warning(
+                            "overpass.remark",
+                            extra={"host": _hostname(host), "remark": str(remark)[:200]},
+                        )
                         break
 
                     await breaker.record_success()

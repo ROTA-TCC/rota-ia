@@ -4,9 +4,19 @@ import asyncio
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
-from typing import Any, TypeVar
+from dataclasses import dataclass
+from typing import Any, Generic, TypeVar
 
 T = TypeVar("T")
+
+
+@dataclass(frozen=True)
+class CacheResult(Generic[T]):
+    """Resultado de uma consulta ao cache, com proveniência para o contrato HTTP."""
+
+    value: T
+    cached: bool
+    ttl_remaining_s: float | None = None
 
 
 class TTLCache:
@@ -19,16 +29,17 @@ class TTLCache:
         self._inflight: dict[str, asyncio.Future[Any]] = {}
         self._lock = asyncio.Lock()
 
-    def _get_locked(self, key: str) -> Any | None:
+    def _get_locked(self, key: str) -> tuple[Any, float] | None:
         item = self._data.get(key)
         if item is None:
             return None
         expires_at, value = item
-        if time.monotonic() >= expires_at:
+        remaining = expires_at - time.monotonic()
+        if remaining <= 0:
             self._data.pop(key, None)
             return None
         self._data.move_to_end(key)
-        return value
+        return value, remaining
 
     def _set_locked(self, key: str, value: Any) -> None:
         self._data[key] = (time.monotonic() + self._ttl, value)
@@ -38,20 +49,27 @@ class TTLCache:
 
     async def get(self, key: str) -> Any | None:
         async with self._lock:
-            return self._get_locked(key)
+            item = self._get_locked(key)
+            return item[0] if item is not None else None
 
     async def set(self, key: str, value: Any) -> None:
         async with self._lock:
             self._set_locked(key, value)
 
     async def get_or_set(self, key: str, factory: Callable[[], Awaitable[T]]) -> T:
+        return (await self.get_or_set_result(key, factory)).value
+
+    async def get_or_set_result(
+        self, key: str, factory: Callable[[], Awaitable[T]]
+    ) -> CacheResult[T]:
         if self._ttl <= 0:
-            return await factory()
+            return CacheResult(await factory(), cached=False)
 
         async with self._lock:
             cached = self._get_locked(key)
             if cached is not None:
-                return cached  # type: ignore[no-any-return]
+                value, remaining = cached
+                return CacheResult(value, cached=True, ttl_remaining_s=remaining)
             future = self._inflight.get(key)
             is_owner = future is None
             if future is None:
@@ -61,7 +79,8 @@ class TTLCache:
                 future.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
 
         if not is_owner:
-            return await future  # type: ignore[no-any-return]
+            value = await future
+            return CacheResult(value, cached=True, ttl_remaining_s=self._ttl)
 
         try:
             value = await factory()
@@ -74,4 +93,4 @@ class TTLCache:
             self._set_locked(key, value)
             self._inflight.pop(key, None)
         future.set_result(value)
-        return value
+        return CacheResult(value, cached=False, ttl_remaining_s=self._ttl)

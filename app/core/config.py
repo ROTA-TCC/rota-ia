@@ -8,11 +8,11 @@ from typing import Annotated, Literal
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+# Só instâncias com cobertura mundial: hosts regionais retornam 200 vazio fora da região.
 DEFAULT_OVERPASS_HOSTS = [
     "https://overpass.kumi.systems/api/interpreter",
     "https://overpass.private.coffee/api/interpreter",
     "https://overpass-api.de/api/interpreter",
-    "https://overpass.osm.ch/api/interpreter",
 ]
 
 
@@ -55,9 +55,27 @@ class Settings(BaseSettings):
     poi_default_radius_m: int = 1500
     poi_max_radius_m: int = 5000
     poi_default_categories: Annotated[list[str], NoDecode] = Field(
-        default_factory=lambda: ["cafe", "viewpoint", "park"]
+        default_factory=lambda: ["cafe", "restaurant", "viewpoint", "park"]
     )
+    poi_default_limit: int = 100
+    poi_max_limit: int = 500
+    poi_search_timeout_s: float = 6.0
+    poi_image_enrichment_enabled: bool = True
+    poi_image_enrichment_max: int = 8
+    poi_image_timeout_s: float = 1.5
+    poi_image_budget_s: float = 2.5
+    poi_image_search_radius_m: int = 500
+    poi_image_cache_ttl_s: int = 86_400
+    poi_along_route_default_radius_m: int = 250
+    poi_along_route_max_radius_m: int = 1000
+    poi_along_route_max_length_m: int = 50_000
+    poi_along_route_max_query_points: int = 120
     poi_fallback_enabled: bool = True
+
+    rate_limit_enabled: bool = True
+    rate_limit_requests: int = 120
+    rate_limit_window_s: int = 60
+    rate_limit_trust_forwarded_for: bool = True
 
     graph_cache_path: Path = Path("./cache/graph_sao_paulo.pkl")
     graph_center_lat: float = -23.5505
@@ -70,6 +88,12 @@ class Settings(BaseSettings):
     osrm_base_url: str = "https://router.project-osrm.org"
     osrm_public_demo: bool = True
     routing_timeout_s: float = 15.0
+
+    model_min_confidence: float = 1e-3
+    model_max_detour_ratio: float = 1.5
+    model_sequence_len: int = 15
+    model_waypoint_candidates: int = 5
+    model_seed: int = 42
 
     bike_speed_mps: float = 4.17
     foot_speed_mps: float = 1.4

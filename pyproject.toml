@@ -20,6 +20,7 @@ dependencies = [
 
 [project.optional-dependencies]
 graph = ["osmnx>=2.0,<3.0"]
+model = ["torch>=2.2", "torch-geometric>=2.5"]
 dev = [
     "pytest>=8.2,<9.0",
     "pytest-asyncio>=0.23,<1.0",

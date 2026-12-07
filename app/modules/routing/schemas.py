@@ -18,6 +18,7 @@ class RouteSource(StrEnum):
     ASTAR = "astar"
     OSRM = "osrm"
     STRAIGHT_LINE = "straight_line"
+    MODEL_GUIDED = "model_guided"
 
 
 class RouteRequest(BaseModel):
